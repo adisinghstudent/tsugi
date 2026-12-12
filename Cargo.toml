@@ -1,0 +1,18 @@
+[package]
+name = "baton"
+version = "0.1.0"
+edition = "2024"
+description = "Moves Claude Code to your next account before the current one hits its limit"
+license = "MIT"
+repository = "https://github.com/larstalian/baton"
+
+[dependencies]
+anyhow = "1"
+jiff = "0.2"
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+sha2 = "0.10"
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+
+[profile.release]
+lto = true
+strip = true
