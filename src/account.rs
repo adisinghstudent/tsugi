@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 
-use crate::keychain;
 use crate::lock::Locks;
+use crate::logins;
+use crate::refused;
 
 const LOGIN: &str = "claudeAiOauth";
 const OWNER: &str = "oauthAccount";
@@ -26,8 +27,13 @@ pub fn home() -> PathBuf {
     std::env::home_dir().expect("a home folder")
 }
 
-fn root() -> PathBuf {
+pub fn root() -> PathBuf {
     home().join(".tsugi")
+}
+
+/// Claude Code's own config folder.
+pub fn claude_dir() -> PathBuf {
+    home().join(".claude")
 }
 
 fn live_config() -> PathBuf {
@@ -85,7 +91,7 @@ pub struct Live {
 impl Live {
     pub fn read() -> Result<Live> {
         let (item, login) = live_login()?;
-        ensure!(keychain::fits(&item), "Claude Code keeps too many MCP servers' sign-ins beside its own for tsugi to write it back");
+        ensure!(logins::fits(&item), "Claude Code keeps too many MCP servers' sign-ins beside its own for tsugi to write it back");
         let owner = read_json(&live_config())?.get(OWNER).cloned().context("Claude Code doesn't say whose sign-in it has")?;
         // Not one of tsugi's (see `label`): Claude Code is being signed in to another just now.
         ensure!(belongs(&login, &owner), "Claude Code's sign-in isn't the account it names: run `claude auth login`");
@@ -176,7 +182,8 @@ impl SignIn {
 
     /// Make it a spare, in place of an older sign-in to the same account.
     pub fn keep(&self) -> Result<()> {
-        store(&self.id, &self.login, &self.owner)
+        store(&self.id, &self.login, &self.owner)?;
+        refused::forgive(&self.id)
     }
 }
 
@@ -194,7 +201,7 @@ fn store(id: &str, login: &Login, owner: &Value) -> Result<()> {
         None => (1..).map(|n: u32| root().join(n.to_string())).find(|d| !d.join(".claude.json").exists()).expect("a free number"),
     };
     make_private_dir(&dir)?;
-    keychain::write(&keychain::service(&dir), &json!({ LOGIN: login.0 }))?;
+    logins::write(&dir, &json!({ LOGIN: login.0 }))?;
     write_json(&dir.join(".claude.json"), OWNER, owner)
 }
 
@@ -211,7 +218,7 @@ pub fn switch(from: &Live, to: &Account) -> Result<()> {
     // Claude Code keeps other things beside its login (MCP servers' sign-ins): they stay.
     let (mut item, _) = live_login()?;
     item.insert(LOGIN.into(), login.0);
-    keychain::write(keychain::CLAUDE, &Value::Object(item))?;
+    refused::note_switch(|| logins::write(&claude_dir(), &Value::Object(item)))?;
     // Cut short here, `label` does the rest.
     write_json(&live_config(), OWNER, &to.owner)
 }
@@ -235,16 +242,16 @@ impl Login {
     }
 }
 
-/// Claude Code's Keychain item, and the login in it.
+/// What Claude Code keeps with its login, and the login in it.
 fn live_login() -> Result<(Map<String, Value>, Value)> {
-    let item = keychain::read(keychain::CLAUDE)?;
+    let item = logins::read(&claude_dir())?;
     let login = item.get(LOGIN).cloned().context("Claude Code isn't signed in with a subscription: run `claude auth login`")?;
     Ok((item, login))
 }
 
 /// The login in an account's folder.
 fn stored(dir: &Path, owner: &Value) -> Result<Login> {
-    let login = keychain::read(&keychain::service(dir))?.get(LOGIN).cloned().context("no sign-in")?;
+    let login = logins::read(dir)?.get(LOGIN).cloned().context("no sign-in")?;
     ensure!(belongs(&login, owner), "the sign-in is another account's");
     Ok(Login(login))
 }
@@ -271,7 +278,7 @@ fn make_private_dir(dir: &Path) -> Result<()> {
 }
 
 fn forget(dir: &Path) -> Result<()> {
-    keychain::delete(&keychain::service(dir))?;
+    logins::delete(dir)?;
     if dir.exists() {
         fs::remove_dir_all(dir)?;
     }
@@ -284,7 +291,13 @@ fn claude(dir: &Path) -> Result<Command> {
     let dirs = std::env::split_paths(&path).chain([home().join(".local/bin"), "/opt/homebrew/bin".into()]);
     let program = dirs.map(|d| d.join("claude")).find(|p| p.is_file()).context("can't find claude")?;
     let mut command = Command::new(program);
-    command.env_clear().env("PATH", path).env("HOME", home()).env("USER", keychain::user()).env("CLAUDE_CONFIG_DIR", dir).current_dir(dir);
+    command
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", home())
+        .env("USER", std::env::var("USER").unwrap_or_default())
+        .env("CLAUDE_CONFIG_DIR", dir)
+        .current_dir(dir);
     if let Some(term) = std::env::var_os("TERM") {
         command.env("TERM", term);
     }
@@ -306,22 +319,32 @@ fn run_for(mut command: Command, limit: Duration) -> Result<()> {
     Ok(())
 }
 
-fn read_json(path: &Path) -> Result<Map<String, Value>> {
+pub fn read_json(path: &Path) -> Result<Map<String, Value>> {
     let text = fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
     serde_json::from_slice(&text).with_context(|| format!("{} isn't JSON", path.display()))
 }
 
-/// Set one key of a JSON file, leaving the rest as it is. The file is replaced whole or not at all.
-fn write_json(path: &Path, key: &str, value: &Value) -> Result<()> {
+/// Set one key of a JSON file (`null` takes it out), leaving the rest as it is.
+pub fn write_json(path: &Path, key: &str, value: &Value) -> Result<()> {
+    let mut all = if path.exists() { read_json(path)? } else { Map::new() };
+    match value {
+        Value::Null => all.shift_remove(key),
+        _ => all.insert(key.into(), value.clone()),
+    };
+    let end = if fs::read(path).is_ok_and(|text| text.ends_with(b"\n")) { "\n" } else { "" };
+    replace(path, &(serde_json::to_string_pretty(&all)? + end))
+}
+
+/// Replace a file whole or not at all. A new one is the user's alone to read.
+pub fn replace(path: &Path, text: &str) -> Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let mut all = if path.exists() { read_json(&path)? } else { Map::new() };
-    all.insert(key.into(), value.clone());
+    let mode = fs::metadata(&path).map_or(0o600, |m| m.permissions().mode() & 0o777);
     let new = path.with_extension("tsugi-new");
     let write = || -> Result<()> {
-        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
-        file.write_all(serde_json::to_string_pretty(&all)?.as_bytes())?;
+        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(&new)?;
+        file.write_all(text.as_bytes())?;
         file.sync_all()?;
         Ok(fs::rename(&new, &path)?)
     };

@@ -10,8 +10,13 @@ repository = "https://github.com/larstalian/tsugi"
 anyhow = "1"
 jiff = "0.2"
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 sha2 = "0.10"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [profile.release]
 lto = true

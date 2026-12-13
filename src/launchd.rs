@@ -1,7 +1,7 @@
-//! The background service: a launch agent that runs `tsugi run` from login on.
+//! The background service on macOS: a launch agent that runs `tsugi run` from login on.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Result, ensure};
@@ -27,9 +27,11 @@ pub fn running() -> bool {
     launchctl(&["list", LABEL])
 }
 
-pub fn on() -> Result<()> {
-    let program = std::env::current_exe()?;
-    let log = home().join("Library/Logs/tsugi.log");
+pub fn log() -> PathBuf {
+    home().join("Library/Logs/tsugi.log")
+}
+
+pub fn start(program: &Path) -> Result<()> {
     let path = std::env::var("PATH").unwrap_or_default();
     let text = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -48,29 +50,20 @@ pub fn on() -> Result<()> {
 "#,
         escape(&program.to_string_lossy()),
         escape(&path),
-        escape(&log.to_string_lossy()),
+        escape(&log().to_string_lossy()),
     );
-    if running() {
-        stop()?;
-    }
+    stop()?;
     fs::create_dir_all(plist().parent().expect("a folder"))?;
     fs::write(plist(), text)?;
     ensure!(launchctl(&["bootstrap", &domain()?, &plist().to_string_lossy()]), "launchd didn't start tsugi");
-    println!("On. It starts with your Mac, and writes each switch to {}.", log.display());
     Ok(())
 }
 
-fn stop() -> Result<()> {
+pub fn stop() -> Result<()> {
     launchctl(&["bootout", &format!("{}/{LABEL}", domain()?)]);
-    Ok(())
-}
-
-pub fn off() -> Result<()> {
-    stop()?;
     if plist().exists() {
         fs::remove_file(plist())?;
     }
-    println!("Off. Claude Code stays on the account it has.");
     Ok(())
 }
 

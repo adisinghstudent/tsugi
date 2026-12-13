@@ -6,11 +6,15 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use jiff::{Timestamp, tz::TimeZone};
 use serde_json::Value;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::tls::TlsConfig;
+#[cfg(target_os = "macos")]
+use ureq::tls::{RootCerts, TlsProvider};
 
 pub struct Usage {
     five_hour: Window,
     week: Window,
+    /// The fullest of the weekly limits for a single model, in percent.
+    models: f64,
 }
 
 struct Window {
@@ -19,6 +23,9 @@ struct Window {
 }
 
 pub fn fetch(token: &str) -> Result<Usage> {
+    #[cfg(not(target_os = "macos"))]
+    let tls = TlsConfig::default();
+    #[cfg(target_os = "macos")]
     let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
     let agent: ureq::Agent =
         ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build().into();
@@ -50,12 +57,19 @@ impl Usage {
         if v.get("five_hour").is_none() || v.get("seven_day").is_none() {
             bail!("Anthropic's usage answer has changed: tsugi needs an update");
         }
-        Ok(Usage { five_hour: Window::parse(&v["five_hour"])?, week: Window::parse(&v["seven_day"])? })
+        let limits = v["limits"].as_array().into_iter().flatten();
+        let models = limits.filter(|l| l["scope"]["model"].is_object()).filter_map(|l| l["percent"].as_f64()).fold(0.0, f64::max);
+        Ok(Usage { five_hour: Window::parse(&v["five_hour"])?, week: Window::parse(&v["seven_day"])?, models })
     }
 
     /// The fuller of the two, in percent.
     pub fn used(&self) -> f64 {
         self.five_hour.used.max(self.week.used)
+    }
+
+    /// The same, counting the limits for a single model.
+    pub fn with_models(&self) -> f64 {
+        self.used().max(self.models)
     }
 }
 
@@ -95,6 +109,13 @@ mod tests {
         assert_eq!(u.used(), 96.0);
         assert!(u.five_hour.resets.is_some());
         assert_eq!(Usage::parse(&json!({"five_hour": null, "seven_day": null})).unwrap().used(), 0.0);
+    }
+
+    #[test]
+    fn a_models_own_limit_counts_apart() {
+        let limits = json!([{"percent": 99, "scope": null}, {"percent": 97, "scope": {"model": {"display_name": "Fable"}}}]);
+        let u = Usage::parse(&json!({"five_hour": null, "seven_day": {"utilization": 10.0}, "limits": limits})).unwrap();
+        assert_eq!((u.used(), u.with_models()), (10.0, 97.0));
     }
 
     #[test]

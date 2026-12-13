@@ -1,8 +1,13 @@
 //! tsugi moves Claude Code to your next account before the current one hits its limit.
 
 mod account;
-mod keychain;
 mod lock;
+#[cfg_attr(target_os = "macos", path = "keychain.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "file.rs")]
+mod logins;
+mod refused;
+#[cfg_attr(target_os = "macos", path = "launchd.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "systemd.rs")]
 mod service;
 mod usage;
 
@@ -34,9 +39,12 @@ fn main() -> Result<()> {
         ["add"] => add(),
         ["next"] => next(),
         ["remove", email] => remove(email),
-        ["on"] => service::on(),
-        ["off"] => service::off(),
+        ["on"] => on(),
+        ["off"] => off(),
         ["run"] => run(),
+        ["refused"] => refused::refused(),
+        ["resume"] => refused::resume(),
+        ["pass", hours] => refused::pass(hours.parse()?, look),
         ["help" | "-h" | "--help"] => {
             println!("{HELP}");
             Ok(())
@@ -48,9 +56,9 @@ fn main() -> Result<()> {
 fn status() -> Result<()> {
     let _turn = Turn::wait()?;
     let live = Live::read()?;
-    print_line("●", &live.email, usage::fetch(live.login.token()));
+    print_line("●", &live.email, &live.id, usage::fetch(live.login.token()));
     for spare in spares(&live)? {
-        print_line(&spare.number.to_string(), &spare.email, spare_usage(&spare));
+        print_line(&spare.number.to_string(), &spare.email, &spare.id, spare_usage(&spare));
     }
     if !service::running() {
         println!("\nNot switching by itself: `tsugi on` starts it.");
@@ -58,10 +66,11 @@ fn status() -> Result<()> {
     Ok(())
 }
 
-fn print_line(mark: &str, email: &str, usage: Result<Usage>) {
+fn print_line(mark: &str, email: &str, id: &str, usage: Result<Usage>) {
+    let refused = refused::until(id).map(|at| format!("   refused, passed over until {at}")).unwrap_or_default();
     match usage {
-        Ok(usage) => println!("{mark} {email:<32} {usage}"),
-        Err(e) => println!("{mark} {email:<32} {e:#}"),
+        Ok(usage) => println!("{mark} {email:<32} {usage}{refused}"),
+        Err(e) => println!("{mark} {email:<32} {e:#}{refused}"),
     }
 }
 
@@ -114,6 +123,21 @@ fn remove(which: &str) -> Result<()> {
     }
 }
 
+/// Start the service, or start it again after an update.
+fn on() -> Result<()> {
+    refused::set_up()?;
+    service::start(&std::env::current_exe()?)?;
+    println!("On. It starts when you log in, and writes each switch to {}.", service::log().display());
+    Ok(())
+}
+
+fn off() -> Result<()> {
+    service::stop()?;
+    refused::take_down()?;
+    println!("Off. Claude Code stays on the account it has.");
+    Ok(())
+}
+
 /// The service: check, switch when it's time, sleep.
 fn run() -> Result<()> {
     loop {
@@ -128,23 +152,43 @@ fn run() -> Result<()> {
 /// One look at the account in use. Returns how many seconds until the next.
 fn check() -> Result<u64> {
     let _turn = Turn::wait()?;
+    look()
+}
+
+fn look() -> Result<u64> {
     let live = Live::read()?;
-    // Claude Code renews its login whenever it's used, so nobody is using it.
-    if live.login.expiring() {
-        return Ok(60);
-    }
-    let used = usage::fetch(live.login.token())?.used();
-    if used < SWITCH_AT {
-        COMPLAINTS.lock().unwrap().clear();
-        return Ok(if used < 80.0 { 120 } else { 30 });
-    }
+    // What has run out: the account, or only its share of one model.
+    let (why, spent, wait): (_, fn(&Usage) -> f64, _) = if refused::until(&live.id).is_some() {
+        ("was refused".into(), Usage::used, 300)
+    } else {
+        // Claude Code renews its login whenever it's used, so nobody is using it.
+        if live.login.expiring() {
+            return Ok(60);
+        }
+        let usage = usage::fetch(live.login.token())?;
+        let most = usage.with_models();
+        if most < SWITCH_AT {
+            COMPLAINTS.lock().unwrap().clear();
+            return Ok(pause(most));
+        }
+        (format!("is at {most:.0}%"), if usage.used() < SWITCH_AT { Usage::with_models } else { Usage::used }, pause(usage.used()))
+    };
     match best_spare(&live)? {
-        Some((spare, usage)) if usage.used() < SWITCH_AT => {
+        Some((spare, usage)) if spent(&usage) < SWITCH_AT => {
             account::switch(&live, &spare)?;
-            log(&format!("{} is at {used:.0}%: switched to {}", live.email, spare.email));
+            log(&format!("{} {why}: switched to {}", live.email, spare.email));
             Ok(30)
         }
-        _ => Ok(300),
+        _ => Ok(wait),
+    }
+}
+
+/// How many seconds to the next look, with this much of the account used.
+fn pause(used: f64) -> u64 {
+    match used {
+        ..80.0 => 120,
+        ..SWITCH_AT => 30,
+        _ => 300,
     }
 }
 
@@ -166,14 +210,16 @@ impl std::fmt::Display for SignedOut {
     }
 }
 
-/// The spare with the most left. One that's signed out is passed over. One whose usage can't be
-/// read just now is too, but if no other has room that's an error, to try again soon.
+/// The spare with the most left, one with a model's share spent only if there's no other. One that's
+/// signed out or was refused is passed over. One whose usage can't be read just now is too, but if
+/// no other has room that's an error, to try again soon.
 fn best_spare(live: &Live) -> Result<Option<(Account, Usage)>> {
     let mut best: Option<(Account, Usage)> = None;
     let mut unread = None;
-    for spare in spares(live)? {
+    let rank = |u: &Usage| (u.with_models() >= SWITCH_AT, u.used());
+    for spare in spares(live)?.into_iter().filter(|s| refused::until(&s.id).is_none()) {
         match spare_usage(&spare) {
-            Ok(usage) if best.as_ref().is_none_or(|(_, b)| usage.used() < b.used()) => best = Some((spare, usage)),
+            Ok(usage) if best.as_ref().is_none_or(|(_, b)| rank(&usage) < rank(b)) => best = Some((spare, usage)),
             Ok(_) => {}
             Err(e) if e.is::<SignedOut>() => complain(&format!("{}: {e:#}", spare.email)),
             Err(e) => unread = Some(e.context(spare.email)),

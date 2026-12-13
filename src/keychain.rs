@@ -9,37 +9,42 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::account::claude_dir;
+
 /// The item of the account in use.
-pub const CLAUDE: &str = "Claude Code-credentials";
+const CLAUDE: &str = "Claude Code-credentials";
 
 const SECURITY: &str = "/usr/bin/security";
 /// The longest line `security -i` takes whole.
 const LONGEST: usize = 4000;
 
-/// The item of a config folder of its own (`CLAUDE_CONFIG_DIR`).
-pub fn service(dir: &Path) -> String {
+/// The item of a config folder: `~/.claude`, or one of its own (`CLAUDE_CONFIG_DIR`).
+fn service(dir: &Path) -> String {
+    if dir == claude_dir() {
+        return CLAUDE.into();
+    }
     let hash = Sha256::digest(dir.as_os_str().as_encoded_bytes());
     format!("{CLAUDE}-{}", hex(&hash[..4]))
 }
 
-pub fn user() -> String {
+fn user() -> String {
     std::env::var("USER").unwrap_or_default()
 }
 
-pub fn read(service: &str) -> Result<Map<String, Value>> {
-    let out = Command::new(SECURITY).args(["find-generic-password", "-a", &user(), "-s", service, "-w"]).output()?;
+pub fn read(dir: &Path) -> Result<Map<String, Value>> {
+    let out = Command::new(SECURITY).args(["find-generic-password", "-a", &user(), "-s", &service(dir), "-w"]).output()?;
     ensure!(out.status.success(), "no sign-in in the Keychain");
     serde_json::from_slice(&out.stdout).context("the sign-in in the Keychain isn't one tsugi can read")
 }
 
-pub fn write(service: &str, value: &Value) -> Result<()> {
-    let line = line(service, value);
+pub fn write(dir: &Path, value: &Value) -> Result<()> {
+    let line = line(&service(dir), value);
     ensure!(line.len() <= LONGEST, "the sign-in is too long to write to the Keychain");
     let mut security = Command::new(SECURITY).arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     security.stdin.take().expect("a pipe").write_all(line.as_bytes())?;
     security.wait()?;
     // `security -i` says it went well either way.
-    ensure!(read(service).is_ok_and(|now| Value::Object(now) == *value), "couldn't write to the Keychain");
+    ensure!(read(dir).is_ok_and(|now| Value::Object(now) == *value), "couldn't write to the Keychain");
     Ok(())
 }
 
@@ -52,10 +57,11 @@ fn line(service: &str, value: &Value) -> String {
     format!("add-generic-password -U -a \"{}\" -s \"{service}\" -X \"{}\"\n", user(), hex(value.to_string().as_bytes()))
 }
 
-pub fn delete(service: &str) -> Result<()> {
+pub fn delete(dir: &Path) -> Result<()> {
     /// `errSecItemNotFound`, as `security` exits with it.
     const NONE: i32 = 44;
-    let done = Command::new(SECURITY).args(["delete-generic-password", "-a", &user(), "-s", service]).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+    let done =
+        Command::new(SECURITY).args(["delete-generic-password", "-a", &user(), "-s", &service(dir)]).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
     ensure!(done.success() || done.code() == Some(NONE), "couldn't delete the sign-in from the Keychain");
     Ok(())
 }
