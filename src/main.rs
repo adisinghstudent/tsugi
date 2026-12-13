@@ -67,15 +67,20 @@ fn print_line(mark: &str, email: &str, usage: Result<Usage>) {
 
 fn add() -> Result<()> {
     // Whatever would be in the way is better said before the browser than after it.
-    {
+    let live = {
         let _turn = Turn::wait()?;
-        Live::read()?;
-    }
+        Live::read()?
+    };
+    println!("Sign in to an account other than {}. If your browser is signed in to that one, open the link below in a private window.\n", live.email);
     let new = SignIn::new()?;
     // The browser can take minutes, and the service went on meanwhile.
     let _turn = Turn::wait()?;
     if new.id == Live::read()?.id {
-        bail!("Claude Code is using {} now. Sign in to a different account in the browser.", new.email);
+        bail!(
+            "that was {}, the account Claude Code is using now. If your browser is signed in to it, run `tsugi add` again, \
+             open the link it prints in a private window, and sign in to your other account there.",
+            new.email
+        );
     }
     new.keep()?;
     println!("Added {}.", new.email);
