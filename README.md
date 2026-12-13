@@ -2,8 +2,7 @@
 
 Moves Claude Code to your next account before the current one hits its limit.
 
-It runs in the background on your Mac. Your terminal, your shell and Claude Code need no setup,
-and the sessions you have open follow along without a restart.
+It runs in the background on your Mac, and the sessions you have open follow along without a restart.
 
 ```sh
 cargo install --git https://github.com/larstalian/tsugi
@@ -19,6 +18,13 @@ $ tsugi
 
 `tsugi next` switches now, `tsugi remove <email>` forgets a spare, `tsugi off` stops the service.
 
+After a switch, Claude Code asks in every open session before it goes on with the new account. If all the
+accounts are yours, turn that off in `~/.claude/settings.json`; it counts for sessions started afterwards:
+
+```json
+"env": { "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" }
+```
+
 ## How it works
 
 - Every two minutes (every 30 seconds from 80%) tsugi asks Anthropic how much of the account's
@@ -29,8 +35,8 @@ $ tsugi
 - Each spare is a Claude Code config folder of its own, in `~/.tsugi`. Claude Code signs in and
   renews the tokens there; tsugi only swaps them, holding the locks Claude Code uses itself.
 
-Tokens stay in the Keychain and are sent only to Anthropic. There is no proxy, so everything that
-needs a direct connection, Remote Control included, isn't affected by one.
+Tokens stay in the Keychain and are sent only to Anthropic. There is no proxy, so Remote Control, which
+doesn't work through one, can be used between switches.
 
 ## Limits
 
@@ -42,6 +48,9 @@ needs a direct connection, Remote Control included, isn't affected by one.
 - Claude Code keeps MCP servers' sign-ins in the same Keychain item. With more than a few of them the
   item gets too long for tsugi to write without exposing it to other programs; `tsugi` then says so
   and never switches.
-- A conversation you go on with after a switch is sent to the new account. Claude Code may ask
-  first when you resume one.
+- A conversation you go on with after a switch is sent to the new account, with its history.
+- Remote Control stops when the account changes: `/remote-control` starts it again, but earlier messages may not show
+  on the phone or the web.
+- Claude can't use its earlier thinking in another organization, and separate subscriptions usually are,
+  so the first answer after a switch is slower and uses more tokens.
 - With every account at its limit, it stays where it is and looks again every five minutes.
