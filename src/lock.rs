@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn held_by_one_at_a_time_and_let_go() {
-        let home = std::env::temp_dir().join(format!("baton-lock-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("tsugi-lock-{}", std::process::id()));
         fs::create_dir_all(home.join(".claude")).unwrap();
         let held = Locks::take(&home).unwrap();
         assert!(Locks::take(&home).is_err());

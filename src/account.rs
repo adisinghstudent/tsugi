@@ -1,5 +1,5 @@
 //! Accounts. The one in use is Claude Code's own sign-in. Each spare is a Claude config folder of
-//! its own, `~/.baton/<n>`, so Claude Code does the signing in and renews the tokens there.
+//! its own, `~/.tsugi/<n>`, so Claude Code does the signing in and renews the tokens there.
 //!
 //! A login is renewed with a token that works once, so only one copy of it may ever be used. The
 //! account in use may have an old copy in its folder: nothing touches that until a switch away
@@ -27,7 +27,7 @@ pub fn home() -> PathBuf {
 }
 
 fn root() -> PathBuf {
-    home().join(".baton")
+    home().join(".tsugi")
 }
 
 fn live_config() -> PathBuf {
@@ -39,7 +39,7 @@ fn signing_in() -> PathBuf {
     root().join("signing-in")
 }
 
-/// One baton at a time: the service and the commands all read and write logins holding this.
+/// One tsugi at a time: the service and the commands all read and write logins holding this.
 pub struct Turn(#[allow(dead_code)] fs::File);
 
 impl Turn {
@@ -47,7 +47,7 @@ impl Turn {
         let file = lock_file("lock")?;
         let until = Instant::now() + Duration::from_secs(180);
         while file.try_lock().is_err() {
-            ensure!(Instant::now() < until, "another baton is taking too long");
+            ensure!(Instant::now() < until, "another tsugi is taking too long");
             std::thread::sleep(Duration::from_millis(50));
         }
         label()?;
@@ -55,7 +55,7 @@ impl Turn {
     }
 }
 
-/// Have Claude Code's config name the account its login is for, when it's one of baton's: a switch
+/// Have Claude Code's config name the account its login is for, when it's one of tsugi's: a switch
 /// that was cut short leaves the name of the account before.
 fn label() -> Result<()> {
     let wrong = || -> Option<Value> {
@@ -85,9 +85,9 @@ pub struct Live {
 impl Live {
     pub fn read() -> Result<Live> {
         let (item, login) = live_login()?;
-        ensure!(keychain::fits(&item), "Claude Code keeps too many MCP servers' sign-ins beside its own for baton to write it back");
+        ensure!(keychain::fits(&item), "Claude Code keeps too many MCP servers' sign-ins beside its own for tsugi to write it back");
         let owner = read_json(&live_config())?.get(OWNER).cloned().context("Claude Code doesn't say whose sign-in it has")?;
-        // Not one of baton's (see `label`): Claude Code is being signed in to another just now.
+        // Not one of tsugi's (see `label`): Claude Code is being signed in to another just now.
         ensure!(belongs(&login, &owner), "Claude Code's sign-in isn't the account it names: run `claude auth login`");
         let (id, email) = identity(&owner)?;
         Ok(Live { id, email, login: Login(login), owner })
@@ -154,7 +154,7 @@ impl SignIn {
     /// Sign in to an account in the browser, through Claude Code.
     pub fn new() -> Result<SignIn> {
         let one = lock_file("signing-in.lock")?;
-        ensure!(one.try_lock().is_ok(), "another `baton add` is waiting for its browser");
+        ensure!(one.try_lock().is_ok(), "another `tsugi add` is waiting for its browser");
         let dir = signing_in();
         // What a sign-in that was killed left.
         forget(&dir)?;
@@ -318,7 +318,7 @@ fn write_json(path: &Path, key: &str, value: &Value) -> Result<()> {
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut all = if path.exists() { read_json(&path)? } else { Map::new() };
     all.insert(key.into(), value.clone());
-    let new = path.with_extension("baton-new");
+    let new = path.with_extension("tsugi-new");
     let write = || -> Result<()> {
         let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
         file.write_all(serde_json::to_string_pretty(&all)?.as_bytes())?;

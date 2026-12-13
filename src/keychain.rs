@@ -29,7 +29,7 @@ pub fn user() -> String {
 pub fn read(service: &str) -> Result<Map<String, Value>> {
     let out = Command::new(SECURITY).args(["find-generic-password", "-a", &user(), "-s", service, "-w"]).output()?;
     ensure!(out.status.success(), "no sign-in in the Keychain");
-    serde_json::from_slice(&out.stdout).context("the sign-in in the Keychain isn't one baton can read")
+    serde_json::from_slice(&out.stdout).context("the sign-in in the Keychain isn't one tsugi can read")
 }
 
 pub fn write(service: &str, value: &Value) -> Result<()> {

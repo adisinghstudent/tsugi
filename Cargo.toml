@@ -1,10 +1,10 @@
 [package]
-name = "baton"
+name = "tsugi"
 version = "0.1.0"
 edition = "2024"
 description = "Moves Claude Code to your next account before the current one hits its limit"
 license = "MIT"
-repository = "https://github.com/larstalian/baton"
+repository = "https://github.com/larstalian/tsugi"
 
 [dependencies]
 anyhow = "1"

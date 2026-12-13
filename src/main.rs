@@ -1,4 +1,4 @@
-//! baton moves Claude Code to your next account before the current one hits its limit.
+//! tsugi moves Claude Code to your next account before the current one hits its limit.
 
 mod account;
 mod keychain;
@@ -19,13 +19,13 @@ use usage::Usage;
 const SWITCH_AT: f64 = 95.0;
 
 const HELP: &str = "\
-baton moves Claude Code to your next account before the current one hits its limit.
+tsugi moves Claude Code to your next account before the current one hits its limit.
 
-  baton                  your accounts and how much of each is used
-  baton add              sign in to another account
-  baton next             switch now
-  baton remove <email>   forget a spare account (or its number)
-  baton on | off         start or stop the background service";
+  tsugi                  your accounts and how much of each is used
+  tsugi add              sign in to another account
+  tsugi next             switch now
+  tsugi remove <email>   forget a spare account (or its number)
+  tsugi on | off         start or stop the background service";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -53,7 +53,7 @@ fn status() -> Result<()> {
         print_line(&spare.number.to_string(), &spare.email, spare_usage(&spare));
     }
     if !service::running() {
-        println!("\nNot switching by itself: `baton on` starts it.");
+        println!("\nNot switching by itself: `tsugi on` starts it.");
     }
     Ok(())
 }
@@ -85,13 +85,13 @@ fn add() -> Result<()> {
 fn next() -> Result<()> {
     let _turn = Turn::wait()?;
     let live = Live::read()?;
-    let (spare, usage) = best_spare(&live)?.context("no spare account can be used: `baton add` signs in to one")?;
+    let (spare, usage) = best_spare(&live)?.context("no spare account can be used: `tsugi add` signs in to one")?;
     account::switch(&live, &spare)?;
     println!("{} → {}  {usage}", live.email, spare.email);
     Ok(())
 }
 
-/// `which`: an email, or the number `baton` lists it by.
+/// `which`: an email, or the number `tsugi` lists it by.
 fn remove(which: &str) -> Result<()> {
     let _turn = Turn::wait()?;
     let live = Live::read()?;
@@ -103,9 +103,9 @@ fn remove(which: &str) -> Result<()> {
             println!("Removed {}.", spare.email);
             Ok(())
         }
-        [] if live.email == which => bail!("Claude Code is using {which} now: `baton next` first"),
+        [] if live.email == which => bail!("Claude Code is using {which} now: `tsugi next` first"),
         [] => bail!("no account {which}"),
-        _ => bail!("{which} has more than one account: give the number `baton` lists it by"),
+        _ => bail!("{which} has more than one account: give the number `tsugi` lists it by"),
     }
 }
 
@@ -157,7 +157,7 @@ struct SignedOut;
 
 impl std::fmt::Display for SignedOut {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("signed out: `baton add` signs in again")
+        f.write_str("signed out: `tsugi add` signs in again")
     }
 }
 

@@ -21,17 +21,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
-name = "baton"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "jiff",
- "serde_json",
- "sha2",
- "ureq",
-]
-
-[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -578,6 +567,17 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys",
+]
+
+[[package]]
+name = "tsugi"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "jiff",
+ "serde_json",
+ "sha2",
+ "ureq",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-//! The background service: a launch agent that runs `baton run` from login on.
+//! The background service: a launch agent that runs `tsugi run` from login on.
 
 use std::fs;
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use anyhow::{Result, ensure};
 
 use crate::account::home;
 
-const LABEL: &str = "com.larstalian.baton";
+const LABEL: &str = "com.larstalian.tsugi";
 
 fn plist() -> PathBuf {
     home().join(format!("Library/LaunchAgents/{LABEL}.plist"))
@@ -29,7 +29,7 @@ pub fn running() -> bool {
 
 pub fn on() -> Result<()> {
     let program = std::env::current_exe()?;
-    let log = home().join("Library/Logs/baton.log");
+    let log = home().join("Library/Logs/tsugi.log");
     let path = std::env::var("PATH").unwrap_or_default();
     let text = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -55,7 +55,7 @@ pub fn on() -> Result<()> {
     }
     fs::create_dir_all(plist().parent().expect("a folder"))?;
     fs::write(plist(), text)?;
-    ensure!(launchctl(&["bootstrap", &domain()?, &plist().to_string_lossy()]), "launchd didn't start baton");
+    ensure!(launchctl(&["bootstrap", &domain()?, &plist().to_string_lossy()]), "launchd didn't start tsugi");
     println!("On. It starts with your Mac, and writes each switch to {}.", log.display());
     Ok(())
 }

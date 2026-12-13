@@ -38,7 +38,7 @@ pub fn fetch(token: &str) -> Result<Usage> {
 /// Tokens go to Anthropic and nowhere else; a debug build can be pointed at a stand-in.
 fn api() -> String {
     #[cfg(debug_assertions)]
-    if let Ok(url) = std::env::var("BATON_TEST_API") {
+    if let Ok(url) = std::env::var("TSUGI_TEST_API") {
         return url;
     }
     "https://api.anthropic.com".into()
@@ -48,7 +48,7 @@ impl Usage {
     fn parse(v: &Value) -> Result<Usage> {
         // Neither window there means the answer changed, not that nothing is used.
         if v.get("five_hour").is_none() || v.get("seven_day").is_none() {
-            bail!("Anthropic's usage answer has changed: baton needs an update");
+            bail!("Anthropic's usage answer has changed: tsugi needs an update");
         }
         Ok(Usage { five_hour: Window::parse(&v["five_hour"])?, week: Window::parse(&v["seven_day"])? })
     }
@@ -65,7 +65,7 @@ impl Window {
         if v.is_null() {
             return Ok(Window { used: 0.0, resets: None });
         }
-        let used = v["utilization"].as_f64().context("Anthropic's usage answer has changed: baton needs an update")?;
+        let used = v["utilization"].as_f64().context("Anthropic's usage answer has changed: tsugi needs an update")?;
         Ok(Window { used, resets: v["resets_at"].as_str().and_then(|t| t.parse().ok()) })
     }
 }
