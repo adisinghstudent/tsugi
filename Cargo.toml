@@ -2,7 +2,7 @@
 name = "tsugi"
 version = "0.1.0"
 edition = "2024"
-description = "Uses your Claude accounts one after another, by itself"
+description = "Automatic account switching for Claude Code"
 license = "MIT"
 repository = "https://github.com/larstalian/tsugi"
 

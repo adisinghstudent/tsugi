@@ -1,9 +1,9 @@
 # tsugi 次
 
-Uses your Claude accounts one after another, by itself: Claude Code moves to the next before the
-current one hits its limit.
+Automatic account switching for Claude Code.
 
-It runs in the background, and the sessions you have open follow along without a restart.
+When one of your Claude accounts nears its limit, tsugi moves Claude Code to the next. It runs in the
+background, and open sessions follow along without a restart.
 
 ```sh
 cargo install --git https://github.com/larstalian/tsugi    # on Linux this needs a C compiler too
