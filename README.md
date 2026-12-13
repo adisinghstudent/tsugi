@@ -1,11 +1,12 @@
 # tsugi 次
 
-Moves Claude Code to your next account before the current one hits its limit.
+Uses your Claude accounts one after another, by itself: Claude Code moves to the next before the
+current one hits its limit.
 
 It runs in the background, and the sessions you have open follow along without a restart.
 
 ```sh
-cargo install --git https://github.com/larstalian/tsugi
+cargo install --git https://github.com/larstalian/tsugi    # on Linux this needs a C compiler too
 tsugi add      # sign in to another account, in the browser
 tsugi on       # start the background service
 ```
@@ -47,12 +48,12 @@ that may still ask.
   which is documented. If they change, tsugi stops switching and says why in
   `~/Library/Logs/tsugi.log` (`~/.local/state/tsugi.log` on Linux). Tested with Claude Code 2.1.346.
 - `claude -p` ends when it's refused. The next one has the new account.
-- On macOS, Claude Code keeps MCP servers' sign-ins in the same Keychain item. With more than a few of them the
-  item gets too long for tsugi to write without exposing it to other programs; `tsugi` then says so
-  and never switches.
+- On macOS, Claude Code keeps MCP servers' sign-ins in the same Keychain item. With more than a few
+  of them the item gets too long for tsugi to write without exposing it to other programs; `tsugi`
+  then says so and never switches.
 - A conversation you go on with after a switch is sent to the new account, with its history.
-- Remote Control stops when the account changes: `/remote-control` starts it again, but earlier messages may not show
-  on the phone or the web.
+- Remote Control stops when the account changes: `/remote-control` starts it again, but earlier
+  messages may not show on the phone or the web.
 - Claude can't use its earlier thinking in another organization, and separate subscriptions usually are,
   so the first answer after a switch is slower and uses more tokens.
 - With every account at its limit, it stays where it is and looks again every five minutes.

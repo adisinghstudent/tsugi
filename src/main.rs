@@ -1,4 +1,4 @@
-//! tsugi moves Claude Code to your next account before the current one hits its limit.
+//! tsugi uses your Claude accounts one after another, by itself.
 
 mod account;
 mod lock;
@@ -24,7 +24,7 @@ use usage::Usage;
 const SWITCH_AT: f64 = 95.0;
 
 const HELP: &str = "\
-tsugi moves Claude Code to your next account before the current one hits its limit.
+tsugi uses your Claude accounts one after another, by itself.
 
   tsugi                  your accounts and how much of each is used
   tsugi add              sign in to another account
