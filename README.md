@@ -20,8 +20,8 @@ $ tsugi
 
 ## How it works
 
-- Every two minutes (every 30 seconds from 80%) tsugi asks Anthropic how much of the account's
-  5-hour and weekly limits is used, as `/usage` does.
+- Every two minutes tsugi asks Anthropic how much of the account's 5-hour and weekly limits is used,
+  as `/usage` does.
 - At 95%, also of a single model's limit, it swaps the sign-in Claude Code keeps (in the macOS Keychain,
   or `~/.claude/.credentials.json` on Linux) for that of the spare with the most left. Running sessions
   read it again within about 30 seconds, which is why it doesn't wait for 100%.

@@ -177,19 +177,16 @@ fn look() -> Result<u64> {
         Some((spare, usage)) if spent(&usage) < SWITCH_AT => {
             account::switch(&live, &spare)?;
             log(&format!("{} {why}: switched to {}", live.email, spare.email));
-            Ok(30)
+            Ok(pause(usage.used()))
         }
         _ => Ok(wait),
     }
 }
 
-/// How many seconds to the next look, with this much of the account used.
+/// How many seconds to the next look, with this much of the account used. Asked every
+/// 30 seconds, Anthropic often answers 429.
 fn pause(used: f64) -> u64 {
-    match used {
-        ..80.0 => 120,
-        ..SWITCH_AT => 30,
-        _ => 300,
-    }
+    if used < SWITCH_AT { 120 } else { 300 }
 }
 
 /// Every account but the one in use.
