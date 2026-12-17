@@ -1,10 +1,7 @@
 //! When Anthropic refuses the account in use all the same: its limit came between two checks, or
-//! its subscription is turned off. Two hooks in Claude Code see to it:
-//!
-//! - `tsugi refused`, when a turn ends in an error, wakes the session at once. Left idle, it would
-//!   open a menu about the limit, and wait there for an answer.
-//! - `tsugi resume`, before each prompt goes out, knows that wake-up by its words, and holds it until
-//!   the session has the next account's login.
+//! its subscription is turned off. A hook in Claude Code sees to it: `tsugi refused`, when a turn
+//! ends in an error, moves to another account and then wakes the session. Left idle, it would wait
+//! for the limit to start again, or open a menu about it.
 
 use std::fs::OpenOptions;
 use std::os::unix::process::CommandExt;
@@ -21,51 +18,42 @@ use crate::service;
 
 /// A running session may keep the login from before a switch this long, in seconds.
 const KEPT: i64 = 30;
-/// It goes on a little later, so that what's refused then is the new account.
-const HOLD: i64 = KEPT + 3;
+/// A session that was just refused has the new login two seconds after a switch (Claude Code
+/// 2.1.351). Woken before that, it asks once more with the old one, and then waits for a person.
+const SEEN: i64 = 5;
 /// Shown to Claude.
 const WAKE_UP: &str = "Anthropic refused the account in use, so tsugi looked for another one. Go on with the task where it stopped.";
 const NO_DIALOG: &str = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG";
 
 /// The hook for a turn that ended in an error. Exit code 2 wakes the session.
 pub fn refused() -> Result<()> {
+    let began = now();
     let Some(hours) = skip_for(&serde_json::from_reader(std::io::stdin())?) else { return Ok(()) };
     // A session with credentials of its own isn't on the account tsugi switches.
     let own = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"];
     if own.iter().any(|k| std::env::var_os(k).is_some()) {
         return Ok(());
     }
-    // With no other account to go on with, Claude Code's own menu is of more use.
-    let give_up = nowhere();
     // On its own, as `claude -p` ends now and takes its hooks with it.
     let log = OpenOptions::new().create(true).append(true).open(service::log())?;
     let mut pass = Command::new(std::env::current_exe()?);
     pass.args(["pass", &hours.to_string()]).process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).spawn()?;
-    if give_up {
-        return Ok(());
-    }
-    eprintln!("{WAKE_UP}");
-    std::process::exit(2)
-}
-
-/// The hook for a prompt about to go out.
-pub fn resume() -> Result<()> {
-    let began = now();
-    let input: Value = serde_json::from_reader(std::io::stdin())?;
-    // Claude Code wraps it in a tag and a few words of its own. Someone may also just quote it.
-    if !input["prompt"].as_str().is_some_and(|p| p.starts_with('<') && p.find(WAKE_UP).is_some_and(|at| at < 500)) {
-        return Ok(());
-    }
-    // `pass` began a moment earlier, so what's just after a switch for it has to be for this too, but
-    // not what's refused after a whole hold: that's the new account.
+    // `pass` begins a moment later, so what's just after a switch for it has to be for this too.
     let switched = || noted("switched") + KEPT + 1 >= began;
     while !switched() && !nowhere() && now() < began + 120 {
         std::thread::sleep(Duration::from_millis(200));
     }
-    if switched() {
-        std::thread::sleep(Duration::from_secs((noted("switched") + HOLD - now()).max(0) as u64));
+    // With no other account to go on with, Claude Code's own wait is of more use.
+    if !switched() {
+        return Ok(());
     }
-    Ok(())
+    // Refused later than it should have had the new login, it may still have the old one, or the
+    // new account refuses too. What's refused after it's woken then is the new account for sure.
+    let at = noted("switched");
+    let wake = if began <= at + SEEN { at + SEEN } else { at + KEPT + 3 };
+    std::thread::sleep(Duration::from_secs((wake - now()).max(0) as u64));
+    eprintln!("{WAKE_UP}");
+    std::process::exit(2)
 }
 
 /// Pass over the account that was just refused, and move to another if there is one. However it
@@ -140,6 +128,12 @@ pub fn until(id: &str) -> Option<String> {
     Some(Timestamp::from_second(at).ok()?.to_zoned(TimeZone::system()).strftime("%a %H:%M").to_string())
 }
 
+/// Pass over an account that says it has nothing left, until it has again. It's asked again within
+/// the hour all the same: a limit can be lifted, and more can be bought.
+pub fn spent(id: &str, until: Timestamp) -> Result<()> {
+    note(id, until.as_second().min(now() + 3600))
+}
+
 pub fn forgive(id: &str) -> Result<()> {
     if noted(id) > 0 { note(id, 0) } else { Ok(()) }
 }
@@ -148,7 +142,7 @@ fn now() -> i64 {
     Timestamp::now().as_second()
 }
 
-/// Have Claude Code run the hooks, and go on after a switch without asking.
+/// Have Claude Code run the hook, and go on after a switch without asking.
 pub fn set_up() -> Result<()> {
     let program = std::env::current_exe()?;
     let program = program.to_str().context("tsugi's path isn't text")?.replace('\'', r"'\''");
@@ -180,18 +174,13 @@ fn add_to(all: &mut Map<String, Value>, program: &str) -> Result<()> {
         ensure!(all.get(key).is_none_or(Value::is_object), "`{key}` in Claude Code's settings.json isn't an object");
     }
     remove_from(all);
-    let hook = |command: &str| json!({ "type": "command", "command": format!("{program} {command}"), "timeout": 300 });
-    let mut wakes = hook("refused");
+    let mut wakes = json!({ "type": "command", "command": format!("{program} refused"), "timeout": 300 });
     wakes["asyncRewake"] = json!(true);
+    let entry = json!({ "matcher": "rate_limit|oauth_org_not_allowed", "hooks": [wakes] });
     let hooks = all.entry("hooks").or_insert_with(|| json!({}));
-    for (event, entry) in [
-        ("StopFailure", json!({ "matcher": "rate_limit|oauth_org_not_allowed", "hooks": [wakes] })),
-        ("UserPromptSubmit", json!({ "hooks": [hook("resume")] })),
-    ] {
-        match hooks[event].as_array_mut() {
-            Some(others) => others.push(entry),
-            None => hooks[event] = json!([entry]),
-        }
+    match hooks["StopFailure"].as_array_mut() {
+        Some(others) => others.push(entry),
+        None => hooks["StopFailure"] = json!([entry]),
     }
     all.entry("env").or_insert_with(|| json!({}))[NO_DIALOG] = json!("1");
     Ok(())
@@ -205,6 +194,7 @@ fn remove_from(all: &mut Map<String, Value>) {
         }
     }
     let Some(hooks) = all.get_mut("hooks").and_then(Value::as_object_mut) else { return };
+    // `resume` is a hook that tsugi 0.1.0 added.
     for (event, command) in [("StopFailure", "/tsugi' refused"), ("UserPromptSubmit", "/tsugi' resume")] {
         let Some(entries) = hooks.get_mut(event).and_then(Value::as_array_mut) else { continue };
         let before = entries.len();
@@ -244,5 +234,14 @@ mod tests {
             remove_from(&mut all);
             assert_eq!(serde_json::to_string(&all).unwrap(), before.to_string());
         }
+    }
+
+    #[test]
+    fn the_hook_of_an_older_tsugi_goes() {
+        let old = json!({ "hooks": [{ "type": "command", "command": "'/bin/tsugi' resume", "timeout": 300 }] });
+        let mut all = json!({ "hooks": { "UserPromptSubmit": [old] } }).as_object().unwrap().clone();
+        add_to(&mut all, "'/bin/tsugi'").unwrap();
+        assert!(all["hooks"].get("UserPromptSubmit").is_none());
+        assert_eq!(all["hooks"]["StopFailure"][0]["hooks"][0]["command"], "'/bin/tsugi' refused");
     }
 }

@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use account::{Account, Live, SignIn, Turn};
 use anyhow::{Context, Result, bail};
-use usage::Usage;
+use usage::{Unsaid, Usage};
 
-/// Switch at this much of a limit. Running sessions keep a login for about 30 seconds, so the
-/// switch has to come before the limit does.
+/// Switch at this much of a limit, as it's only looked at every two minutes, and a refusal stops
+/// subagents and ends `claude -p`. What's left is used when the other accounts have nothing.
 const SWITCH_AT: f64 = 95.0;
 
 const HELP: &str = "\
@@ -43,7 +43,8 @@ fn main() -> Result<()> {
         ["off"] => off(),
         ["run"] => run(),
         ["refused"] => refused::refused(),
-        ["resume"] => refused::resume(),
+        // What tsugi 0.1.0 had Claude Code run before each prompt, until `tsugi on` takes it out.
+        ["resume"] => Ok(()),
         ["pass", hours] => refused::pass(hours.parse()?, look),
         ["help" | "-h" | "--help"] => {
             println!("{HELP}");
@@ -61,16 +62,24 @@ fn status() -> Result<()> {
         print_line(&spare.number.to_string(), &spare.email, &spare.id, spare_usage(&spare));
     }
     if !service::running() {
-        println!("\nNot switching by itself: `tsugi on` starts it.");
+        say("\nNot switching by itself: `tsugi on` starts it.");
     }
     Ok(())
 }
 
+/// Print a line of the list. A reader that has heard enough (`tsugi | head -1`) ends it quietly.
+fn say(line: &str) {
+    use std::io::Write;
+    if writeln!(std::io::stdout(), "{line}").is_err() {
+        std::process::exit(0);
+    }
+}
+
 fn print_line(mark: &str, email: &str, id: &str, usage: Result<Usage>) {
-    let refused = refused::until(id).map(|at| format!("   refused, passed over until {at}")).unwrap_or_default();
+    let refused = refused::until(id).map(|at| format!("   passed over until {at}")).unwrap_or_default();
     match usage {
-        Ok(usage) => println!("{mark} {email:<32} {usage}{refused}"),
-        Err(e) => println!("{mark} {email:<32} {e:#}{refused}"),
+        Ok(usage) => say(&format!("{mark} {email:<32} {usage}{refused}")),
+        Err(e) => say(&format!("{mark} {email:<32} {e:#}{refused}")),
     }
 }
 
@@ -101,7 +110,7 @@ fn next() -> Result<()> {
     let live = Live::read()?;
     let (spare, usage) = best_spare(&live)?.context("no spare account can be used: `tsugi add` signs in to one")?;
     account::switch(&live, &spare)?;
-    println!("{} → {}  {usage}", live.email, spare.email);
+    println!("{} → {}  {}", live.email, spare.email, usage.map_or(Unsaid.to_string(), |u| u.to_string()));
     Ok(())
 }
 
@@ -157,27 +166,43 @@ fn check() -> Result<u64> {
 
 fn look() -> Result<u64> {
     let live = Live::read()?;
-    // What has run out: the account, or only its share of one model.
-    let (why, spent, wait): (_, fn(&Usage) -> f64, _) = if refused::until(&live.id).is_some() {
-        ("was refused".into(), Usage::used, 300)
+    // What has run out: the account, or only its share of one model. And how much a spare may have
+    // used to be worth moving to: with nothing left here, one with anything left is.
+    let nothing_left = || ("has nothing left".to_string(), Usage::used as fn(&Usage) -> f64, 100.0, 300);
+    let (why, spent, room, wait) = if refused::until(&live.id).is_some() {
+        nothing_left()
     } else {
         // Claude Code renews its login whenever it's used, so nobody is using it.
         if live.login.expiring() {
             return Ok(60);
         }
-        let usage = usage::fetch(live.login.token())?;
+        let usage = match usage::fetch(live.login.token()) {
+            // Asking more often only makes it longer. Until it says, a refusal is what moves on.
+            Err(e) if e.is::<Unsaid>() => {
+                complain(&format!("{e}"));
+                return Ok(300);
+            }
+            usage => usage?,
+        };
         let most = usage.with_models();
         if most < SWITCH_AT {
             COMPLAINTS.lock().unwrap().clear();
             return Ok(pause(most));
         }
-        (format!("is at {most:.0}%"), if usage.used() < SWITCH_AT { Usage::with_models } else { Usage::used }, pause(usage.used()))
+        match usage.spent_until() {
+            // No need to ask it again before then.
+            Some(until) => {
+                refused::spent(&live.id, until)?;
+                nothing_left()
+            }
+            None => (format!("is at {most:.0}%"), if usage.used() < SWITCH_AT { Usage::with_models } else { Usage::used }, SWITCH_AT, pause(usage.used())),
+        }
     };
     match best_spare(&live)? {
-        Some((spare, usage)) if spent(&usage) < SWITCH_AT => {
+        Some((spare, usage)) if usage.as_ref().is_none_or(|u| spent(u) < room) => {
             account::switch(&live, &spare)?;
             log(&format!("{} {why}: switched to {}", live.email, spare.email));
-            Ok(pause(usage.used()))
+            Ok(usage.map_or(120, |u| pause(u.used())))
         }
         _ => Ok(wait),
     }
@@ -207,24 +232,52 @@ impl std::fmt::Display for SignedOut {
     }
 }
 
-/// The spare with the most left, one with a model's share spent only if there's no other. One that's
-/// signed out or was refused is passed over. One whose usage can't be read just now is too, but if
-/// no other has room that's an error, to try again soon.
-fn best_spare(live: &Live) -> Result<Option<(Account, Usage)>> {
-    let mut best: Option<(Account, Usage)> = None;
+/// The first spare in the order `rank` gives. One that's signed out or was refused is passed over. One
+/// whose usage can't be read just now is too, but if no other may have room that's an error, to try
+/// again soon.
+fn best_spare(live: &Live) -> Result<Option<(Account, Option<Usage>)>> {
+    let mut best: Option<(Account, Option<Usage>)> = None;
     let mut unread = None;
-    let rank = |u: &Usage| (u.with_models() >= SWITCH_AT, u.used());
     for spare in spares(live)?.into_iter().filter(|s| refused::until(&s.id).is_none()) {
-        match spare_usage(&spare) {
-            Ok(usage) if best.as_ref().is_none_or(|(_, b)| rank(&usage) < rank(b)) => best = Some((spare, usage)),
-            Ok(_) => {}
-            Err(e) if e.is::<SignedOut>() => complain(&format!("{}: {e:#}", spare.email)),
-            Err(e) => unread = Some(e.context(spare.email)),
+        let usage = match spare_usage(&spare) {
+            Ok(usage) => match usage.spent_until() {
+                // No need to ask it again before then.
+                Some(until) => {
+                    refused::spent(&spare.id, until)?;
+                    continue;
+                }
+                None => Some(usage),
+            },
+            Err(e) if e.is::<Unsaid>() => None,
+            Err(e) if e.is::<SignedOut>() => {
+                complain(&format!("{}: {e:#}", spare.email));
+                continue;
+            }
+            Err(e) => {
+                unread = Some(e.context(spare.email));
+                continue;
+            }
+        };
+        if best.as_ref().is_none_or(|(_, b)| rank(&usage) < rank(b)) {
+            best = Some((spare, usage));
         }
     }
     match unread {
-        Some(e) if best.as_ref().is_none_or(|(_, b)| b.used() >= SWITCH_AT) => Err(e),
+        Some(e) if best.as_ref().is_none_or(|(_, b)| rank(b) >= SPENT) => Err(e),
         _ => Ok(best),
+    }
+}
+
+/// From here on in `rank`, a spare is known to have nothing left.
+const SPENT: (u8, bool, f64) = (2, false, 0.0);
+
+/// The order to choose spares in: those with room, one with a model's share spent after the others;
+/// then one Anthropic won't say the usage of, which may have room all the same; then the spent.
+fn rank(usage: &Option<Usage>) -> (u8, bool, f64) {
+    match usage {
+        Some(u) if u.used() < SWITCH_AT => (0, u.with_models() >= SWITCH_AT, u.used()),
+        None => (1, false, 0.0),
+        Some(u) => (2, false, u.used()),
     }
 }
 
@@ -240,4 +293,21 @@ fn complain(said: &str) {
 
 fn log(line: &str) {
     eprintln!("{} {line}", jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_spare_anthropic_wont_describe_comes_before_the_spent() {
+        let week = |used: f64, model: f64| {
+            let limits = json!([{"percent": model, "scope": {"model": {"display_name": "Fable"}}}]);
+            Some(Usage::parse(&json!({"five_hour": null, "seven_day": {"utilization": used}, "limits": limits})).unwrap())
+        };
+        let order = [week(10.0, 0.0), week(40.0, 0.0), week(5.0, 97.0), None, week(95.0, 0.0), week(100.0, 0.0)];
+        assert!(order.windows(2).all(|pair| rank(&pair[0]) < rank(&pair[1])));
+        assert!(rank(&None) < SPENT && rank(&week(95.0, 0.0)) >= SPENT);
+    }
 }

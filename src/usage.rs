@@ -38,7 +38,19 @@ pub fn fetch(token: &str) -> Result<Usage> {
     match answer.status().as_u16() {
         200 => Usage::parse(&serde_json::from_str(&answer.body_mut().read_to_string()?)?),
         401 => bail!("the sign-in has run out; Claude Code renews it when it's next used"),
+        429 => Err(anyhow::Error::msg(Unsaid)),
         code => bail!("Anthropic didn't say how much is used ({code})"),
+    }
+}
+
+/// Anthropic answers only so many of these for a sign-in, and then none for hours, while the others
+/// are still answered. How much the account has left is another matter.
+#[derive(Debug)]
+pub struct Unsaid;
+
+impl fmt::Display for Unsaid {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("Anthropic won't say how much is used just now (429)")
     }
 }
 
@@ -52,7 +64,7 @@ fn api() -> String {
 }
 
 impl Usage {
-    fn parse(v: &Value) -> Result<Usage> {
+    pub fn parse(v: &Value) -> Result<Usage> {
         // Neither window there means the answer changed, not that nothing is used.
         if v.get("five_hour").is_none() || v.get("seven_day").is_none() {
             bail!("Anthropic's usage answer has changed: tsugi needs an update");
@@ -65,6 +77,12 @@ impl Usage {
     /// The fuller of the two, in percent.
     pub fn used(&self) -> f64 {
         self.five_hour.used.max(self.week.used)
+    }
+
+    /// When it has something again, if a whole limit is used up.
+    pub fn spent_until(&self) -> Option<Timestamp> {
+        let full = [&self.five_hour, &self.week].into_iter().filter(|w| w.used >= 100.0);
+        full.map(|w| w.resets).collect::<Option<Vec<_>>>()?.into_iter().max()
     }
 
     /// The same, counting the limits for a single model.
@@ -109,6 +127,18 @@ mod tests {
         assert_eq!(u.used(), 96.0);
         assert!(u.five_hour.resets.is_some());
         assert_eq!(Usage::parse(&json!({"five_hour": null, "seven_day": null})).unwrap().used(), 0.0);
+    }
+
+    #[test]
+    fn spent_until_the_last_full_limit_starts_again() {
+        let at = |five: f64, week: f64, week_resets: Value| {
+            let five = json!({"utilization": five, "resets_at": "2026-12-17T03:00:00+00:00"});
+            Usage::parse(&json!({"five_hour": five, "seven_day": {"utilization": week, "resets_at": week_resets}})).unwrap().spent_until()
+        };
+        assert_eq!(at(99.0, 99.0, json!("2026-12-19T08:00:00+00:00")), None);
+        assert_eq!(at(100.0, 40.0, json!("2026-12-19T08:00:00+00:00")), "2026-12-17T03:00:00Z".parse().ok());
+        assert_eq!(at(100.0, 100.0, json!("2026-12-19T08:00:00+00:00")), "2026-12-19T08:00:00Z".parse().ok());
+        assert_eq!(at(100.0, 100.0, json!(null)), None, "not known when");
     }
 
     #[test]
