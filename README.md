@@ -6,10 +6,14 @@ When one of your Claude accounts nears its limit, tsugi moves Claude Code to the
 background, and open sessions follow along without a restart.
 
 ```sh
-cargo install --git https://github.com/larstalian/tsugi    # on Linux this needs a C compiler too
+curl -fsSL https://raw.githubusercontent.com/larstalian/tsugi/main/install.sh | sh
 tsugi add      # sign in to another account, in the browser
 tsugi on       # start the background service
 ```
+
+The first line puts `tsugi` in `~/.local/bin`, and updates it when run again. With Rust,
+`cargo install --git https://github.com/larstalian/tsugi` builds it instead (on Linux that needs a C
+compiler too).
 
 ```
 $ tsugi
