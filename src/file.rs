@@ -21,10 +21,6 @@ pub fn write(dir: &Path, value: &Value) -> Result<()> {
 }
 
 /// Any length does.
-pub fn fits(_: &Map<String, Value>) -> bool {
-    true
-}
-
 pub fn delete(dir: &Path) -> Result<()> {
     match fs::remove_file(file(dir)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),

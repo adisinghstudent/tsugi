@@ -90,8 +90,7 @@ pub struct Live {
 
 impl Live {
     pub fn read() -> Result<Live> {
-        let (item, login) = live_login()?;
-        ensure!(logins::fits(&item), "Claude Code keeps too many MCP servers' sign-ins beside its own for tsugi to write it back");
+        let (_, login) = live_login()?;
         let owner = read_json(&live_config())?.get(OWNER).cloned().context("Claude Code doesn't say whose sign-in it has")?;
         // Not one of tsugi's (see `label`): Claude Code is being signed in to another just now.
         ensure!(belongs(&login, &owner), "Claude Code's sign-in isn't the account it names: run `claude auth login`");

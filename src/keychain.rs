@@ -1,5 +1,7 @@
 //! Claude Code's logins in the macOS Keychain, read and written as it does: through `security`,
-//! which the items trust, with secrets on stdin and never in an argument other programs can see.
+//! which the items trust, with secrets on stdin. An item too long for `security -i` (one with many
+//! MCP servers' sign-ins beside the account's) goes in an argument instead, as Claude Code writes it
+//! then too: only programs of the same user can see it, and those can read the item anyway.
 
 use std::io::Write;
 use std::path::Path;
@@ -38,19 +40,22 @@ pub fn read(dir: &Path) -> Result<Map<String, Value>> {
 }
 
 pub fn write(dir: &Path, value: &Value) -> Result<()> {
-    let line = line(&service(dir), value);
-    ensure!(line.len() <= LONGEST, "the sign-in is too long to write to the Keychain");
-    let mut security = Command::new(SECURITY).arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
-    security.stdin.take().expect("a pipe").write_all(line.as_bytes())?;
-    security.wait()?;
+    let service = service(dir);
+    let line = line(&service, value);
+    if line.len() <= LONGEST {
+        let mut security = Command::new(SECURITY).arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        security.stdin.take().expect("a pipe").write_all(line.as_bytes())?;
+        security.wait()?;
+    } else {
+        Command::new(SECURITY)
+            .args(["add-generic-password", "-U", "-a", &user(), "-s", &service, "-X", &hex(value.to_string().as_bytes())])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+    }
     // `security -i` says it went well either way.
     ensure!(read(dir).is_ok_and(|now| Value::Object(now) == *value), "couldn't write to the Keychain");
     Ok(())
-}
-
-/// Whether an item could be written with another account's login in it, which may be a bit longer.
-pub fn fits(item: &Map<String, Value>) -> bool {
-    line(CLAUDE, &Value::Object(item.clone())).len() + 400 <= LONGEST
 }
 
 fn line(service: &str, value: &Value) -> String {
@@ -76,5 +81,21 @@ mod tests {
     #[test]
     fn names_items_as_claude_code_does() {
         assert_eq!(super::service("/tmp/a".as_ref()), "Claude Code-credentials-d9b741ea");
+    }
+
+    /// An item too long for `security -i`, as with many MCP servers' sign-ins, is written whole.
+    /// It uses the real Keychain, in an item of its own: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn writes_an_item_too_long_for_security_i() {
+        let dir = std::env::temp_dir().join(format!("tsugi-test-{}", std::process::id()));
+        let servers: serde_json::Map<_, _> = (0..12).map(|i| (format!("server-{i}"), serde_json::json!({"accessToken": "x".repeat(300)}))).collect();
+        let value = serde_json::json!({"claudeAiOauth": {"accessToken": "a"}, "mcpOAuth": servers});
+        assert!(super::line(&super::service(&dir), &value).len() > super::LONGEST);
+        let written = super::write(&dir, &value);
+        let read = super::read(&dir);
+        super::delete(&dir).unwrap();
+        written.unwrap();
+        assert_eq!(serde_json::Value::Object(read.unwrap()), value);
     }
 }

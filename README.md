@@ -56,8 +56,9 @@ that may still ask.
 - A subagent that is running when Claude is refused stops there. Claude is told, and can go on with
   it or start it again.
 - On macOS, Claude Code keeps MCP servers' sign-ins in the same Keychain item. With more than a few
-  of them the item gets too long for tsugi to write without exposing it to other programs; `tsugi`
-  then says so and never switches.
+  of them the item gets too long for `security -i`, and tsugi then writes it as an argument to
+  `security`, as Claude Code does: for a moment it can be seen by your own programs, which can read
+  the item anyway.
 - A conversation you go on with after a switch is sent to the new account, with its history.
 - Remote Control stops when the account changes: `/remote-control` starts it again, but earlier
   messages may not show on the phone or the web.
